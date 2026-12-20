@@ -1,8 +1,13 @@
+
 import os
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+
 import re
 from glob import glob
-from concurrent.futures import ProcessPoolExecutor
 import torch
+from monai.data import DataLoader, Dataset
 from monai.transforms import (
     Compose,
     LoadImaged,
@@ -14,14 +19,16 @@ from monai.transforms import (
     Resized,
     ToTensord,
 )
-from monai.data import DataLoader, Dataset
 
-# Prevent NumPy/OpenMP threads from fighting across worker processes
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["OPENBLAS_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
+DEFAULT_OUT_DIR = "/kaggle/working/preprocessed_lits"
 
-def run_preprocessing(out_dir="/kaggle/working/preprocessed_lits"):
+# extract file to set the index for each val and seg
+def extract_id(path):
+    match = re.search(r"(\d+)", os.path.basename(path))
+    return int(match.group(1)) if match else None
+
+
+def run_preprocessing(out_dir=DEFAULT_OUT_DIR):
     """
     Step 1: One-Time Preprocessing Script (Run on CPU)
     Saves lightweight .pt tensors (float16 vol, uint8 seg) to disk.
@@ -29,12 +36,12 @@ def run_preprocessing(out_dir="/kaggle/working/preprocessed_lits"):
     possible_part1 = [
         "/kaggle/input/datasets/andrewmvd/liver-tumor-segmentation",
         "/kaggle/input/liver-tumor-segmentation",
-        "./liver-tumor-segmentation"
+        "./liver-tumor-segmentation",
     ]
     possible_part2 = [
         "/kaggle/input/datasets/andrewmvd/liver-tumor-segmentation-part-2",
         "/kaggle/input/liver-tumor-segmentation-part-2",
-        "./liver-tumor-segmentation-part-2"
+        "./liver-tumor-segmentation-part-2",
     ]
 
     part1 = next((p for p in possible_part1 if os.path.exists(p)), possible_part1[0])
@@ -42,66 +49,75 @@ def run_preprocessing(out_dir="/kaggle/working/preprocessed_lits"):
 
     os.makedirs(out_dir, exist_ok=True)
 
-    def extract_id(path):
-        match = re.search(r"(\d+)", os.path.basename(path))
-        return int(match.group(1)) if match else 0
+    vols = {}
+    for p in glob(os.path.join(part1, "volume_pt*", "*.nii*")) + glob(
+        os.path.join(part2, "volume_pt*", "*.nii*")
+    ):
+        cid = extract_id(p)
+        if cid is not None:
+            vols[cid] = p
 
-    vols = {
-        extract_id(p): p
-        for p in glob(os.path.join(part1, "volume_pt*", "*.nii*"))
-        + glob(os.path.join(part2, "volume_pt*", "*.nii*"))
-        if extract_id(p) > 0
-    }
-    segs = {
-        extract_id(p): p
-        for p in glob(os.path.join(part1, "segmentations", "*.nii*"))
-        + glob(os.path.join(part2, "segmentations", "*.nii*"))
-        if extract_id(p) > 0
-    }
+    segs = {}
+    for p in glob(os.path.join(part1, "segmentations", "*.nii*")) + glob(
+        os.path.join(part2, "segmentations", "*.nii*")
+    ):
+        cid = extract_id(p)
+        if cid is not None:
+            segs[cid] = p
+
     common_ids = sorted(set(vols) & set(segs))
-
     if not common_ids:
-        print(f"WARNING: No matching volumes and segmentations found!\nPart 1: {part1}\nPart 2: {part2}")
+        print(
+            "WARNING: No matching volumes and segmentations found!\n"
+            f"Part 1: {part1}\nPart 2: {part2}"
+        )
         return
 
-    transforms = Compose([
-        LoadImaged(keys=["vol", "seg"]),
-        EnsureChannelFirstD(keys=["vol", "seg"]),
-        Spacingd(keys=["vol", "seg"], pixdim=(1.5, 1.5, 1.0), mode=("bilinear", "nearest")),
-        Orientationd(keys=["vol", "seg"], axcodes="RAS"),
-        ScaleIntensityRanged(keys=["vol"], a_min=-200, a_max=200, b_min=0.0, b_max=1.0, clip=True),
-        CropForegroundd(keys=["vol", "seg"], source_key="vol"),
-        Resized(keys=["vol", "seg"], spatial_size=[128, 128, 64], mode=("trilinear", "nearest")),
-        ToTensord(keys=["vol", "seg"]),
-    ])
+    transforms = Compose(
+        [
+            LoadImaged(keys=["vol", "seg"]),
+            EnsureChannelFirstD(keys=["vol", "seg"]),
+            Spacingd(keys=["vol", "seg"], pixdim=(1.5, 1.5, 1.0), mode=("bilinear", "nearest")),
+            Orientationd(keys=["vol", "seg"], axcodes="RAS"),
+            ScaleIntensityRanged(
+                keys=["vol"], a_min=-200, a_max=200, b_min=0.0, b_max=1.0, clip=True
+            ),
+            CropForegroundd(keys=["vol", "seg"], source_key="vol"),
+            Resized(
+                keys=["vol", "seg"],
+                spatial_size=[128, 128, 64],
+                mode=("trilinear", "nearest"),
+            ),
+            ToTensord(keys=["vol", "seg"]),
+        ]
+    )
 
-    def process_one(case_id):
-        out_path = os.path.join(out_dir, f"case_{case_id:03d}.pt")
-        if os.path.exists(out_path):
-            return out_path
-        try:
-            item = transforms({"vol": vols[case_id], "seg": segs[case_id]})
-            torch.save(
-                {
-                    "vol": item["vol"].to(torch.float16),
-                    "seg": item["seg"].to(torch.uint8),
-                },
-                out_path,
-            )
-        except Exception as e:
-            print(f"Error processing case {case_id}: {e}")
-        return out_path
+    for i, cid in enumerate(common_ids, start=1):
+        out_path = os.path.join(out_dir, f"case_{cid:03d}.pt")
+        if not os.path.exists(out_path):
+            try:
+                item = transforms({"vol": vols[cid], "seg": segs[cid]})
+                torch.save(
+                    {
+                        "vol": item["vol"].to(torch.float16),
+                        "seg": item["seg"].to(torch.uint8),
+                    },
+                    out_path,
+                )
+            except Exception as e:
+                print(f"Error processing case {cid}: {e}")
+        if i % 10 == 0 or i == len(common_ids):
+            print(f"Preprocessed {i}/{len(common_ids)} cases", flush=True)
 
-    with ProcessPoolExecutor(max_workers=2) as pool:
-        list(pool.map(process_one, common_ids))
     print(f"Saved {len(common_ids)} preprocessed cases to {out_dir}")
+
 
 class PreprocessedLiTSDataset(Dataset):
     def __init__(self, file_paths):
         self.items = []
         for p in file_paths:
             try:
-                self.items.append(torch.load(p, weights_only=True))
+                self.items.append(torch.load(p, map_location="cpu", weights_only=False))
             except Exception as e:
                 print(f"Error loading {p}: {e}")
 
@@ -115,27 +131,37 @@ class PreprocessedLiTSDataset(Dataset):
             "seg": sample["seg"].float(),
         }
 
+
+def _find_pts(in_dir):
+    candidates = [
+        in_dir,
+        DEFAULT_OUT_DIR,
+        "./preprocessed_lits",
+        "/kaggle/input",
+    ]
+    for folder in candidates:
+        if folder and os.path.isdir(folder):
+            pts = sorted(glob(os.path.join(folder, "**", "case_*.pt"), recursive=True))
+            if pts:
+                return pts
+    return []
+
+
 def prepare(in_dir=None, cache=True):
     """
     Step 2: Instant prepare() for Your GPU Notebook
     Loads preprocessed .pt files directly into RAM.
     """
-    if in_dir is None:
-        possible_dirs = [
-            "/kaggle/working/preprocessed_lits",
-            "/kaggle/input/preprocessed-lits",
-            "./preprocessed_lits"
-        ]
-        in_dir = next((d for d in possible_dirs if os.path.exists(d)), possible_dirs[0])
-
-    all_pts = sorted(glob(os.path.join(in_dir, "case_*.pt")))
+    all_pts = _find_pts(in_dir)
     if not all_pts:
-        print(f"WARNING: No preprocessed .pt files found in {in_dir}! Running preprocessing first...")
-        run_preprocessing(in_dir)
-        all_pts = sorted(glob(os.path.join(in_dir, "case_*.pt")))
+        print(
+            f"WARNING: No preprocessed .pt files found; preprocessing into {DEFAULT_OUT_DIR}..."
+        )
+        run_preprocessing(DEFAULT_OUT_DIR)
+        all_pts = sorted(glob(os.path.join(DEFAULT_OUT_DIR, "case_*.pt")))
 
     if not all_pts:
-        raise RuntimeError(f"No preprocessed .pt files available in {in_dir}")
+        raise RuntimeError(f"No preprocessed .pt files available in {DEFAULT_OUT_DIR}")
 
     split_idx = int(len(all_pts) * 0.8)
     train_ds = PreprocessedLiTSDataset(all_pts[:split_idx])
@@ -144,6 +170,7 @@ def prepare(in_dir=None, cache=True):
     train_loader = DataLoader(train_ds, batch_size=1, shuffle=True, num_workers=0)
     test_loader = DataLoader(test_ds, batch_size=1, shuffle=False, num_workers=0)
     return train_loader, test_loader
+
 
 if __name__ == "__main__":
     run_preprocessing()

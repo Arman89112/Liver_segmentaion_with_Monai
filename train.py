@@ -7,7 +7,7 @@ from preporcess import prepare
 from utilities import train, calculate_pixels, calculate_weights
 
 
-data_dir = '/kaggle/input/datasets/andrewmvd/liver-tumor-segmentation'
+data_dir = "/kaggle/input/notebooks/arifularman/notebook24596db41e/preprocessed_lits"
 model_dir = '/kaggle/working/liver_run/results'
 data_in = prepare(data_dir, cache=True)
 
@@ -29,4 +29,4 @@ loss_function = DiceLoss(to_onehot_y=True, sigmoid=True, squared_pred=True)
 optimizer = torch.optim.Adam(model.parameters(), 1e-5, weight_decay=1e-5, amsgrad=True)
 
 if __name__ == '__main__':
-    train(model, data_in, loss_function, optimizer, 600, model_dir)
+    train(model, data_in, loss_function, optimizer, 150, model_dir)
