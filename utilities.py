@@ -8,22 +8,21 @@ from tqdm import tqdm
 
 def dice_metric(predicted, target):
     '''
-    In this function we take `predicted` and `target` (label) to calculate the dice coeficient then we use it 
-    to calculate a metric value for the training and the validation.
+    Calculate the dice metric value
     '''
     dice_value = DiceLoss(to_onehot_y=True, sigmoid=True, squared_pred=True)
+    # undo the dice loss to get the dice metric value
     value = 1 - dice_value(predicted, target).item()
     return value
 
 def calculate_weights(val1, val2):
     '''
-    In this function we take the number of the background and the forgroud pixels to return the `weights` 
-    for the cross entropy loss values.
+    for weighted cross entropy loss, we need to calculate the weights for each class, so that the model can learn better and not be biased towards one class.
     '''
     count = np.array([val1, val2])
     summ = count.sum()
     weights = count/summ
-    weights = 1/weights
+    weights = 1/weights # gives more weight to the class with less pixels
     summ = weights.sum()
     weights = weights/summ
     return torch.tensor(weights, dtype=torch.float32)
@@ -37,6 +36,7 @@ def train(model, data_in, loss, optim, max_epochs, model_dir, test_interval=1 , 
     save_metric_test = []
     train_loader, test_loader = data_in
 
+    #train step
     for epoch in range(max_epochs):
         print("-" * 10)
         print(f"epoch {epoch + 1}/{max_epochs}")
@@ -71,7 +71,8 @@ def train(model, data_in, loss, optim, max_epochs, model_dir, test_interval=1 , 
             print(f'Train_dice: {train_metric:.4f}')
 
         print('-'*20)
-        
+
+        # normalize the epoch loss and metric by the number of steps
         train_epoch_loss /= train_step
         print(f'Epoch_loss: {train_epoch_loss:.4f}')
         save_loss_train.append(train_epoch_loss)
@@ -83,6 +84,7 @@ def train(model, data_in, loss, optim, max_epochs, model_dir, test_interval=1 , 
         save_metric_train.append(epoch_metric_train)
         np.save(os.path.join(model_dir, 'metric_train.npy'), save_metric_train)
 
+        # evaluation part
         if (epoch + 1) % test_interval == 0:
 
             model.eval()
@@ -108,7 +110,7 @@ def train(model, data_in, loss, optim, max_epochs, model_dir, test_interval=1 , 
                     test_metric = dice_metric(test_outputs, test_label)
                     epoch_metric_test += test_metric
                     
-                
+                # normalize the epoch loss and metric by the number of steps
                 test_epoch_loss /= test_step
                 print(f'test_loss_epoch: {test_epoch_loss:.4f}')
                 save_loss_test.append(test_epoch_loss)
@@ -139,20 +141,17 @@ def train(model, data_in, loss, optim, max_epochs, model_dir, test_interval=1 , 
 
 def show_patient(data, SLICE_NUMBER=1, train=True, test=False):
     """
-    This function is to show one patient from your datasets, so that you can si if the it is okay or you need 
-    to change/delete something.
-
-    `data`: this parameter should take the patients from the data loader, which means you need to can the function
-    prepare first and apply the transforms that you want after that pass it to this function so that you visualize 
-    the patient with the transforms that you want.
+    This function is to show one patient from datasets.
+    `data`: this parameter should take the patients from the data loader, first apply the transforms that you want after that pass it to this function so that you can visualize 
+    the patient with the desired transforms.
     `SLICE_NUMBER`: this parameter will take the slice number that you want to display/show
-    `train`: this parameter is to say that you want to display a patient from the training data (by default it is true)
-    `test`: this parameter is to say that you want to display a patient from the testing patients.
+    `train`: True if you want to display a patient from the training data (by default it is true)
+    `test`: True if you want to display a patient from the testing patients.
     """
 
     check_patient_train, check_patient_test = data
 
-    view_train_patient = first(check_patient_train)
+    view_train_patient = first(check_patient_train) # first pulls out first batch fromt he loader
     view_test_patient = first(check_patient_test)
 
     
@@ -178,7 +177,7 @@ def show_patient(data, SLICE_NUMBER=1, train=True, test=False):
         plt.imshow(view_test_patient["seg"][0, 0, :, :, SLICE_NUMBER])
         plt.show()
 
-
+# This function calculates the number of pixels for each class (background and liver) in the dataset.
 def calculate_pixels(data):
     val = np.zeros((1, 2))
 

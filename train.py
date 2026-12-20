@@ -4,16 +4,16 @@ from monai.losses import DiceLoss, DiceCELoss
 
 import torch
 from preporcess import prepare
-from utilities import train
+from utilities import train, calculate_pixels, calculate_weights
 
 
-data_dir = 'D:/Youtube/Organ and Tumor Segmentation/datasets/Task03_Liver/Data_Train_Test'
-model_dir = 'D:/Youtube/Organ and Tumor Segmentation/results/results' 
+data_dir = '/kaggle/input/datasets/andrewmvd/liver-tumor-segmentation'
+model_dir = '/kaggle/working/liver_run/results'
 data_in = prepare(data_dir, cache=True)
 
-device = torch.device("cuda:0")
+device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 model = UNet(
-    dimensions=3,
+    spatial_dims=3,
     in_channels=1,
     out_channels=2,
     channels=(16, 32, 64, 128, 256), 
@@ -22,8 +22,9 @@ model = UNet(
     norm=Norm.BATCH,
 ).to(device)
 
-
-#loss_function = DiceCELoss(to_onehot_y=True, sigmoid=True, squared_pred=True, ce_weight=calculate_weights(1792651250,2510860).to(device))
+# train_loader, test_loader = data_in
+# bg_count,fg_count = calculate_pixels(train_loader)[0]
+#loss_function = DiceCELoss(to_onehot_y=True, sigmoid=True, squared_pred=True, ce_weight=calculate_weights(bg_count, fg_count).to(device))
 loss_function = DiceLoss(to_onehot_y=True, sigmoid=True, squared_pred=True)
 optimizer = torch.optim.Adam(model.parameters(), 1e-5, weight_decay=1e-5, amsgrad=True)
 
